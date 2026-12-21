@@ -17,54 +17,54 @@ Function Check-And-Reassign-Letters {
     $letter = ($partition.DriveLetter + ":\") | Get-ChildItem | Where Name -eq "LetterGuard.conf" | Get-Content
   
     If($letter -eq $null) {
-      Write-Output ("  Dysk " + @($partition.DriveLetter) + ": nie jest skonfigurowany, pomijam.")
+      Write-Output ("  Drive " + @($partition.DriveLetter) + ": is not configured. Skipping.")
     } ElseIf($letter -eq $partition.DriveLetter) {
-      Write-Output ("  Litera dysku " + @($partition.DriveLetter) + ": jest spójna z konfiguracj¹.")
+      Write-Output ("  Drive letter " + @($partition.DriveLetter) + ": matches the configuration.")
     } Else {
-      Write-Output ("  Litera dysku " + @($partition.DriveLetter) + ": nie jest spójna z konfiguracj¹!")
-	  Write-Output ("    ¯¹dana litera '" + $letter + "', a obecnie jest '" + @($partition.DriveLetter) + "'.")
+      Write-Output ("  Drive letter " + @($partition.DriveLetter) + ": does not match the configuration!")
+	  Write-Output ("    Requested drive letter '" + $letter + "'. Current drive letter: '" + @($partition.DriveLetter) + "'.")
 	
       $occupant = @(Get-Partition | Where DriveLetter -eq $letter)
 	  If($occupant.Count -ne 0) {
 	    $tmplet = @(Get-Free-Letter)
 	    $curlet = $partition.DriveLetter
 	  
-        Write-EventLog –LogName Application –Source "Celones LetterGuard" –EntryType Warning –EventID 21 –Message ("Litera dysku " + @($partition.DriveLetter) + ": nie jest spójna z konfiguracj¹! ¯¹dana litera '" + $letter + "', a obecnie jest '" + @($partition.DriveLetter) + "'. Zamiana liter dysków " + $letter + ": i " + $curlet + ":...")
-	    Write-Output ("    Zamiana liter dysków " + $letter + ": i " + $curlet + ":...")
+        Write-EventLog –LogName Application –Source "Celones LetterGuard" –EntryType Warning –EventID 21 –Message ("Drive letter " + @($partition.DriveLetter) + ": does not match the configuration! Requested drive letter '" + $letter + "'. Current drive letter: '" + @($partition.DriveLetter) + "'. Swapping drive letters " + $letter + ": and " + $curlet + ":...")
+	    Write-Output ("    Swapping drive letters " + $letter + ": and " + $curlet + ":...")
 	    $occupant | Set-Partition -NewDriveLetter $tmplet
 	    $partition | Set-Partition -NewDriveLetter $letter
 	    $occupant | Set-Partition -NewDriveLetter $curlet
 	  } Else {
-	    Write-EventLog –LogName Application –Source "Celones LetterGuard" –EntryType Warning –EventID 21 –Message ("Litera dysku " + @($partition.DriveLetter) + ": nie jest spójna z konfiguracj¹! ¯¹dana litera '" + $letter + "', a obecnie jest '" + @($partition.DriveLetter) + "'. Przypisanie litery dysku " + $letter + ":...")
-	    Write-Output ("    Przypisanie litery dysku " + $letter + ":...")
+	    Write-EventLog –LogName Application –Source "Celones LetterGuard" –EntryType Warning –EventID 21 –Message ("Drive letter " + @($partition.DriveLetter) + ": does not match the configuration! Requested drive letter '" + $letter + "'. Current drive letter: '" + @($partition.DriveLetter) + "'. Assigning drive letter " + $letter + ":...")
+	    Write-Output ("    Assigning drive letter " + $letter + ":...")
 	    $partition | Set-Partition -NewDriveLetter $letter
 	  }
 	}
   }
 }
 
-Write-EventLog –LogName Application –Source "Celones LetterGuard" –EntryType Information –EventID 10 –Message "Uruchomiono us³ugê, rozpoczêto procedurê."
-Write-Output ((Get-Date).ToString() + " Rozpoczêcie pracy...")
+Write-EventLog –LogName Application –Source "Celones LetterGuard" –EntryType Information –EventID 10 –Message "Service started. Checking drive letters."
+Write-Output ((Get-Date).ToString() + " Starting...")
 Check-And-Reassign-Letters
 Register-WmiEvent -Class win32_VolumeChangeEvent -SourceIdentifier volumeChange
 Do {
   $newEvent = Wait-Event -SourceIdentifier volumeChange
   $eventType = $newEvent.SourceEventArgs.NewEvent.EventType
   $eventTypeName = Switch($eventType) {
-    1 {"zmiana konfiguracji"}
-    2 {"dodanie urz¹dzenia"}
-    3 {"usuniêcie urz¹dzenia"}
-    4 {"dokowanie"}
+    1 {"configuration change"}
+    2 {"device arrival"}
+    3 {"device removal"}
+    4 {"docking"}
   }
   
-  Write-Output ((Get-Date).ToString() + " Wykry³em zdarzenie: " + $eventTypeName)
+  Write-Output ((Get-Date).ToString() + " Event detected: " + $eventTypeName)
   If($eventType -eq 2) {
     Start-Sleep -Seconds 3
-	Write-EventLog –LogName Application –Source "Celones LetterGuard" –EntryType Information –EventID 11 –Message "Dodano noœnik, rozpoczêto procedurê."
+	Write-EventLog –LogName Application –Source "Celones LetterGuard" –EntryType Information –EventID 11 –Message "Media inserted. Checking drive letters."
 	Check-And-Reassign-Letters
   }
   Remove-Event -SourceIdentifier volumeChange
 } While(1 -eq 1)
 Unregister-Event -SourceIdentifier volumeChange
-Write-EventLog –LogName Application –Source "Celones LetterGuard" –EntryType Information –EventID 15 –Message "Zakoñczono us³ugê."
-Write-Output ((Get-Date).ToString() + " Zakoñczono...")
+Write-EventLog –LogName Application –Source "Celones LetterGuard" –EntryType Information –EventID 15 –Message "Service stopped."
+Write-Output ((Get-Date).ToString() + " Stopped.")
