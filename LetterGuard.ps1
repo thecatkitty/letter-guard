@@ -1,70 +1,95 @@
 #Requires -Version 5.1
 
-function Get-Free-Letter {
-    $letters = "DEFGHIJKLMNOPQRSTUVWXYZ"
+function Write-LetterGuardEvent {
+    param(
+        [int] $EventId,
+        [string] $Message,
+        [System.Diagnostics.EventLogEntryType] $EntryType = 'Information'
+    )
 
-    $i = 0
-    while ($i -lt $letters.Length) {
-        if (@(Get-Volume | Where-Object DriveLetter -eq $letters[$i]).Count -eq 0) {
-            return $letters[$i]
+    Write-EventLog -LogName Application -Source 'Celones LetterGuard' -EventId $EventId -EntryType $EntryType -Message $Message
+}
+
+function Get-FreeDriveLetter {
+    $used = (Get-Volume).DriveLetter
+    foreach ($letter in 'DEFGHIJKLMNOPQRSTUVWXYZ'.ToCharArray()) {
+        if ($letter -notin $used) {
+            return $letter
         }
-        $i++
     }
 }
 
-function Check-And-Reassign-Letters {
-    foreach ($partition in @(Get-Partition | Where-Object DriveLetter)) {
-        $letter = ($partition.DriveLetter + ":\") | Get-ChildItem | Where-Object Name -eq "LetterGuard.conf" | Get-Content
+function Switch-DriveLetter {
+    param([char] $Current, [char] $Target)
 
-        if ($letter -eq $null) {
-            Write-Output ("  Drive " + @($partition.DriveLetter) + ": is not configured. Skipping.")
-        } elseif ($letter -eq $partition.DriveLetter) {
-            Write-Output ("  Drive letter " + @($partition.DriveLetter) + ": matches the configuration.")
+    $spare = Get-FreeDriveLetter
+    Set-Partition -DriveLetter $Target -NewDriveLetter $spare
+    Set-Partition -DriveLetter $Current -NewDriveLetter $Target
+    Set-Partition -DriveLetter $spare -NewDriveLetter $Current
+}
+
+function Sync-DriveLetters {
+    $letters = (Get-Partition).DriveLetter | Where-Object { $_ -match '^[A-Z]$' }
+
+    foreach ($current in $letters) {
+        $path = "${current}:\LetterGuard.conf"
+        $target = Get-Content -LiteralPath $path -ErrorAction SilentlyContinue
+        if ($null -eq $target) {
+            Write-Output "  Drive ${current}: is not configured. Skipping."
+            continue
+        }
+
+        if ($target -eq $current) {
+            Write-Output "  Drive letter ${current}: matches the configuration."
+            continue
+        }
+
+        $reason = "Drive letter ${current}: does not match the configuration!"
+        $details = "Requested drive letter '$target'. Current drive letter: '$current'."
+        Write-Output "  $reason", "    $details"
+
+        $swap = $target -in (Get-Partition).DriveLetter
+        $action = if ($swap) {
+            "Swapping drive letters ${target}: and ${current}:..."
         } else {
-            Write-Output ("  Drive letter " + @($partition.DriveLetter) + ": does not match the configuration!")
-            Write-Output ("    Requested drive letter '" + $letter + "'. Current drive letter: '" + @($partition.DriveLetter) + "'.")
+            "Assigning drive letter ${target}:..."
+        }
 
-            $occupant = @(Get-Partition | Where-Object DriveLetter -eq $letter)
-            if ($occupant.Count -ne 0) {
-                $tmplet = @(Get-Free-Letter)
-                $curlet = $partition.DriveLetter
+        Write-LetterGuardEvent -EventId 21 -EntryType Warning -Message "$reason $details $action"
+        Write-Output "    $action"
 
-                Write-EventLog -LogName Application -Source "Celones LetterGuard" -EntryType Warning -EventID 21 -Message ("Drive letter " + @($partition.DriveLetter) + ": does not match the configuration! Requested drive letter '" + $letter + "'. Current drive letter: '" + @($partition.DriveLetter) + "'. Swapping drive letters " + $letter + ": and " + $curlet + ":...")
-                Write-Output ("    Swapping drive letters " + $letter + ": and " + $curlet + ":...")
-                $occupant | Set-Partition -NewDriveLetter $tmplet
-                $partition | Set-Partition -NewDriveLetter $letter
-                $occupant | Set-Partition -NewDriveLetter $curlet
-            } else {
-                Write-EventLog -LogName Application -Source "Celones LetterGuard" -EntryType Warning -EventID 21 -Message ("Drive letter " + @($partition.DriveLetter) + ": does not match the configuration! Requested drive letter '" + $letter + "'. Current drive letter: '" + @($partition.DriveLetter) + "'. Assigning drive letter " + $letter + ":...")
-                Write-Output ("    Assigning drive letter " + $letter + ":...")
-                $partition | Set-Partition -NewDriveLetter $letter
-            }
+        if ($swap) {
+            Switch-DriveLetter -Current $current -Target $target
+        } else {
+            Set-Partition -DriveLetter $current -NewDriveLetter $target
         }
     }
 }
 
-Write-EventLog -LogName Application -Source "Celones LetterGuard" -EntryType Information -EventID 10 -Message "Service started. Checking drive letters."
-Write-Output ((Get-Date).ToString() + " Starting...")
-Check-And-Reassign-Letters
-Register-WmiEvent -Class Win32_VolumeChangeEvent -SourceIdentifier volumeChange
-do {
-    $newEvent = Wait-Event -SourceIdentifier volumeChange
-    $eventType = $newEvent.SourceEventArgs.NewEvent.EventType
-    $eventTypeName = switch ($eventType) {
-        1 { "configuration change" }
-        2 { "device arrival" }
-        3 { "device removal" }
-        4 { "docking" }
+$source = 'LetterGuard.VolumeChange'
+Write-LetterGuardEvent -EventId 10 -Message 'Service started. Checking drive letters.'
+Write-Output "$(Get-Date) Starting..."
+Sync-DriveLetters
+
+Register-WmiEvent -Class Win32_VolumeChangeEvent -SourceIdentifier $source
+while ($true) {
+    $change = Wait-Event -SourceIdentifier $source
+    Remove-Event -EventIdentifier $change.EventIdentifier
+    $type = $change.SourceEventArgs.NewEvent.EventType
+    $name = switch ($type) {
+        1 { 'configuration change' }
+        2 { 'device arrival' }
+        3 { 'device removal' }
+        4 { 'docking' }
     }
 
-    Write-Output ((Get-Date).ToString() + " Event detected: " + $eventTypeName)
-    if ($eventType -eq 2) {
+    Write-Output "$(Get-Date) Event detected: $name"
+    if ($type -eq 2) {
         Start-Sleep -Seconds 3
-        Write-EventLog -LogName Application -Source "Celones LetterGuard" -EntryType Information -EventID 11 -Message "Media inserted. Checking drive letters."
-        Check-And-Reassign-Letters
+        Write-LetterGuardEvent -EventId 11 -Message 'Media inserted. Checking drive letters.'
+        Sync-DriveLetters
     }
-    Remove-Event -SourceIdentifier volumeChange
-} while (1 -eq 1)
-Unregister-Event -SourceIdentifier volumeChange
-Write-EventLog -LogName Application -Source "Celones LetterGuard" -EntryType Information -EventID 15 -Message "Service stopped."
-Write-Output ((Get-Date).ToString() + " Stopped.")
+}
+Unregister-Event -SourceIdentifier $source
+Write-LetterGuardEvent -EventId 15 -Message 'Service stopped.'
+Write-Output "$(Get-Date) Stopped."
