@@ -17,15 +17,28 @@ function Get-FreeDriveLetter {
             return $letter
         }
     }
+
+    throw 'No free drive letter available for the swap.'
 }
 
 function Switch-DriveLetter {
     param([char] $Current, [char] $Target)
 
     $spare = Get-FreeDriveLetter
-    Set-Partition -DriveLetter $Target -NewDriveLetter $spare
-    Set-Partition -DriveLetter $Current -NewDriveLetter $Target
-    Set-Partition -DriveLetter $spare -NewDriveLetter $Current
+    Set-Partition -DriveLetter $Target -NewDriveLetter $spare -ErrorAction Stop
+    try {
+        Set-Partition -DriveLetter $Current -NewDriveLetter $Target -ErrorAction Stop
+    } catch {
+        Set-Partition -DriveLetter $spare -NewDriveLetter $Target -ErrorAction Stop
+        throw
+    }
+    try {
+        Set-Partition -DriveLetter $spare -NewDriveLetter $Current -ErrorAction Stop
+    } catch {
+        Set-Partition -DriveLetter $Target -NewDriveLetter $Current -ErrorAction Stop
+        Set-Partition -DriveLetter $spare -NewDriveLetter $Target -ErrorAction Stop
+        throw
+    }
 }
 
 function Sync-DriveLetters {
@@ -33,12 +46,17 @@ function Sync-DriveLetters {
 
     foreach ($current in $letters) {
         $path = "${current}:\LetterGuard.conf"
-        $target = Get-Content -LiteralPath $path -ErrorAction SilentlyContinue
-        if ($null -eq $target) {
+        $config = Get-Content -LiteralPath $path -Raw -ErrorAction SilentlyContinue
+        if ([string]::IsNullOrWhiteSpace($config)) {
             Write-Output "  Drive ${current}: is not configured. Skipping."
             continue
         }
 
+        $target = $config.Trim().ToUpperInvariant()
+        if ($target -cnotmatch '^[A-Z]$') {
+            Write-Warning "Invalid drive letter in $path. Skipping."
+            continue
+        }
         if ($target -eq $current) {
             Write-Output "  Drive letter ${current}: matches the configuration."
             continue
@@ -48,20 +66,24 @@ function Sync-DriveLetters {
         $details = "Requested drive letter '$target'. Current drive letter: '$current'."
         Write-Output "  $reason", "    $details"
 
-        $swap = $target -in (Get-Partition).DriveLetter
-        $action = if ($swap) {
-            "Swapping drive letters ${target}: and ${current}:..."
-        } else {
-            "Assigning drive letter ${target}:..."
-        }
+        try {
+            $swap = [char] $target -in (Get-Partition).DriveLetter
+            $action = if ($swap) {
+                "Swapping drive letters ${target}: and ${current}:..."
+            } else {
+                "Assigning drive letter ${target}:..."
+            }
 
-        Write-LetterGuardEvent -EventId 21 -EntryType Warning -Message "$reason $details $action"
-        Write-Output "    $action"
+            Write-LetterGuardEvent -EventId 21 -EntryType Warning -Message "$reason $details $action"
+            Write-Output "    $action"
 
-        if ($swap) {
-            Switch-DriveLetter -Current $current -Target $target
-        } else {
-            Set-Partition -DriveLetter $current -NewDriveLetter $target
+            if ($swap) {
+                Switch-DriveLetter -Current $current -Target $target
+            } else {
+                Set-Partition -DriveLetter $current -NewDriveLetter $target -ErrorAction Stop
+            }
+        } catch {
+            Write-Error "Cannot reassign drive ${current}: $_"
         }
     }
 }
@@ -71,25 +93,28 @@ Write-LetterGuardEvent -EventId 10 -Message 'Service started. Checking drive let
 Write-Output "$(Get-Date) Starting..."
 Sync-DriveLetters
 
-Register-WmiEvent -Class Win32_VolumeChangeEvent -SourceIdentifier $source
-while ($true) {
-    $change = Wait-Event -SourceIdentifier $source
-    Remove-Event -EventIdentifier $change.EventIdentifier
-    $type = $change.SourceEventArgs.NewEvent.EventType
-    $name = switch ($type) {
-        1 { 'configuration change' }
-        2 { 'device arrival' }
-        3 { 'device removal' }
-        4 { 'docking' }
-    }
+Register-WmiEvent -Class Win32_VolumeChangeEvent -SourceIdentifier $source -ErrorAction Stop
+try {
+    while ($true) {
+        $change = Wait-Event -SourceIdentifier $source
+        Remove-Event -EventIdentifier $change.EventIdentifier
+        $type = $change.SourceEventArgs.NewEvent.EventType
+        $name = switch ($type) {
+            1 { 'configuration change' }
+            2 { 'device arrival' }
+            3 { 'device removal' }
+            4 { 'docking' }
+        }
 
-    Write-Output "$(Get-Date) Event detected: $name"
-    if ($type -eq 2) {
-        Start-Sleep -Seconds 3
-        Write-LetterGuardEvent -EventId 11 -Message 'Media inserted. Checking drive letters.'
-        Sync-DriveLetters
+        Write-Output "$(Get-Date) Event detected: $name"
+        if ($type -eq 2) {
+            Start-Sleep -Seconds 3
+            Write-LetterGuardEvent -EventId 11 -Message 'Media inserted. Checking drive letters.'
+            Sync-DriveLetters
+        }
     }
+} finally {
+    Unregister-Event -SourceIdentifier $source
+    Write-LetterGuardEvent -EventId 15 -Message 'Service stopped.'
+    Write-Output "$(Get-Date) Stopped."
 }
-Unregister-Event -SourceIdentifier $source
-Write-LetterGuardEvent -EventId 15 -Message 'Service stopped.'
-Write-Output "$(Get-Date) Stopped."
