@@ -43,3 +43,7 @@ In **Event Viewer**, open **Windows Logs > Application** and filter by the sourc
 | 21 | A letter mismatch triggered an assignment or swap attempt. |
 
 **Event 21 records the attempt before any letters change.** Verify the result with `Get-Volume`. If a swap failed, check for a free letter from D to Z. Configuration warnings and reassignment errors appear in PowerShell output only.
+
+## Project history
+
+The original 2018 LetterGuard script was modernized with help from OpenAI Codex, an AI coding assistant powered by a large language model.
